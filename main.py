@@ -62,6 +62,9 @@
   原版天气主接口 autodev.openspeech.cn 每次都返回
   code 1014 sign 签名无效，只能靠备用接口。本版直接用
   wttr.in 做主接口，不再请求那个已经失效的接口。
+
+  日期一律按北京时间算：GitHub Actions 的服务器是 UTC 时间，
+  凌晨跑的时候 UTC 还是前一天，相恋天数和生日倒计时会少算一天。
 """
 
 from __future__ import annotations
@@ -77,6 +80,7 @@ import sys
 import time
 from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 from lunardate import LunarDate
@@ -196,9 +200,17 @@ def get_weather(city: str) -> tuple[str, int]:
 
 
 # ---------------------------------------------------------------- 日期
+# 日期一律按北京时间（Asia/Shanghai）算，不用服务器本地日期。
+# GitHub Actions 的服务器是 UTC 时间，凌晨跑的时候 UTC 还是前一天，
+# 相恋天数和生日倒计时会比北京时间少算一天（2026-12-11 凌晨实测：
+# 同一天里 391 天倒退回 390 天、230 天变成 231 天）。
+def today_beijing() -> date:
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+
+
 def love_days(start_date: str) -> int:
     start = datetime.strptime(start_date, "%Y-%m-%d").date()
-    today = date.today()
+    today = today_beijing()
     if start > today:
         log.warning("起始日期晚于今天，按 0 天处理")
         return 0
@@ -220,7 +232,7 @@ def next_solar_birthday_from_lunar(month: int, day: int, is_leap: bool, today: d
 
 
 def birthday_left(birthday: str, birthday_type: str, is_leap: bool) -> tuple[int, str]:
-    today = date.today()
+    today = today_beijing()
     month, day = (int(x) for x in birthday.split("-"))
     if birthday_type == "solar":
         candidate = date(today.year, month, day)
