@@ -51,13 +51,17 @@
      而且连后面那行固定文字也不显示（新模板 v2，2 次测试全失败，
      不管情话长还是短）。
   3. 情话的值里面如果带换行，微信只显示换行前面的部分，
-     后面的全丢掉（“为什么备注是Blue？\n Because Love You
+     后面的全丢掉（“为什么备注是Blue？\\n Because Love You
      Everyday”只显示了前半句）。
   颜色：2026-12-11 凌晨试了三种颜色——深蓝 #173177、紫色 #6a1b9a、
   纯红 #ff0000，手机上全是黑色。日志证明颜色确实发出去了，
   但微信就是不显示，说明这个测试号的模板消息不渲染颜色。
   所以本版不设颜色，只发纯文本；如果以后换成正式公众号，
   再把颜色加回来就行。
+
+  情话太长也会显示不全：22 个字的情话只显示了前 20 个字加“…”。”。
+  18 个字的情话实测能完整显示，所以本版只用 18 个字以内的情话，
+  接口返回的太长就多取几次找一句短的，实在没有就用本地短句。
 
   原版天气主接口 autodev.openspeech.cn 每次都返回
   code 1014 sign 签名无效，只能靠备用接口。本版直接用
@@ -102,10 +106,14 @@ LOCAL_QUOTES: list[str] = [
     "你认真生活的样子，本身就很迷人。",
     "愿你今天有好天气，也有好心情。",
     "别着急，想要的都会在路上。",
-    "生活不是赶路，而是感受沿途的每一次温柔。",
+    "生活不是赶路，而是感受沿途的温柔。",
     "你已经很棒了，剩下的交给时间。",
     "愿你所遇皆温暖，所行皆坦途。",
 ]
+
+# 情话最多 18 个字：超过这个长度微信会截断、末尾变成“…”。”。
+# 18 个字的情话实测能完整显示，22 个字的只显示前 20 个字加“…”。”。
+MAX_QUOTE_LEN = 18
 
 WEATHER_TRANSLATIONS: dict[str, str] = {
     "patchy rain nearby": "附近有零星小雨",
@@ -263,19 +271,29 @@ def get_words() -> str:
         ("沙雕彩虹屁", "https://api.shadiao.pro/chp", parse_shadiao),
         ("一言", "https://v1.hitokoto.cn/?encode=json", parse_hitokoto),
     ]
+    # 情话太长微信会截断、末尾变成“…”（2026-12-11 凌晨实测：
+    # 22 个字的情话只显示了前 20 个字加“…”；18 个字的能完整显示）。
+    # 所以接口返回的情话超过 18 个字就不要，多取几次找一句短的，
+    # 实在没有短的就用本地备用文案（全是 18 个字以内的短句）。
     for name, url, parser in apis:
-        try:
-            res = requests.get(url, headers=headers, timeout=10)
-            if res.status_code != 200:
-                log.warning("%s HTTP %s", name, res.status_code)
-                continue
-            text = parser(res.json())
-            if text:
-                log.info("情话来源: %s", name)
-                return clean_quote(text)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("%s 获取失败: %s", name, exc)
-    log.warning("情话接口不可用，使用本地备用文案")
+        for _ in range(3):
+            try:
+                res = requests.get(url, headers=headers, timeout=10)
+                if res.status_code != 200:
+                    log.warning("%s HTTP %s", name, res.status_code)
+                    break
+                text = parser(res.json())
+                if not text:
+                    break
+                quote = clean_quote(text)
+                if len(quote) <= MAX_QUOTE_LEN:
+                    log.info("情话来源: %s", name)
+                    return quote
+                log.info("情话太长（%s 字），换一句再试: %s", len(quote), quote)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("%s 获取失败: %s", name, exc)
+                break
+    log.warning("情话接口没有返回 18 个字以内的短句，使用本地备用文案")
     return clean_quote(random.choice(LOCAL_QUOTES))
 
 
@@ -283,12 +301,22 @@ def clean_quote(text: str) -> str:
     """清洗情话：情话接口有时会返回带换行的句子。
 
     2026-12-11 凌晨证实：值里面的换行会把情话从换行处截断，
-    只显示换行前面的部分（“为什么备注是Blue？\n Because Love You
+    只显示换行前面的部分（“为什么备注是Blue？\\n Because Love You
     Everyday”只显示了前半句）。所以把所有空白（包括换行）都
-    折成一个空格，再截到 120 字以内。
+    折成一个空格。
+    超过 18 个字的情话微信也会截断、末尾变成“…”（22 个字的情话
+    只显示了前 20 个字加“…”），所以这里也截到 18 个字以内，
+    尽量在句号、逗号这些地方断开，不断在句子中间。
     """
     cleaned = re.sub(r"\s+", " ", text).strip()
-    return cleaned[:120]
+    if len(cleaned) <= MAX_QUOTE_LEN:
+        return cleaned
+    head = cleaned[:MAX_QUOTE_LEN]
+    for sep in ("。", "，", "！", "？", "、", " "):
+        pos = head.rfind(sep)
+        if pos >= 7:
+            return head[:pos + 1].strip()
+    return head
 
 
 # ---------------------------------------------------------------- 模板
