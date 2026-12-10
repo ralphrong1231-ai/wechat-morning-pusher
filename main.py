@@ -42,12 +42,22 @@
   微信接口对模板里没有的字段是直接丢弃的，不报错，
   所以 API 返回成功，手机上却看不到土味情话——
   随机抽到那 2 个模板时（约 40% 的概率）一定不显示。
-  本版在发送前先调微信接口查出每个模板的真实占位符，
-  只用含有 words 字段的模板；不含 words 的模板会被跳过并
-  在日志里明确写出来。想用那两个模板的话，
-  去微信公众平台给它们的正文加上 {{words.DATA}} 即可。
-  另外，情话前面加了一个换行，避免它和上一句粘在一起
-  （另两个模板里 words 是直接贴在“天天开心”后面的）。
+
+  还有更隐蔽的问题，都是 2026-12-11 凌晨多次测试证实的：
+  1. {{words.DATA}} 在正文最后、后面没有文字时，微信不显示它。
+     模板“我最最最爱的大笨蛋”和“早上好啊笨蛋”就是这种情况，
+     4 次测试手机上都完全不显示，而微信 API 每次都返回成功。
+  2. {{words.DATA}} 单独占一行、前面没有文字时，微信也不显示它，
+     而且连后面那行固定文字也不显示（新模板 v2，2 次测试全失败，
+     不管情话长还是短）。
+  3. 情话的值里面如果带换行，微信只显示换行前面的部分，
+     后面的全丢掉（“为什么备注是Blue？\n Because Love You
+     Everyday”只显示了前半句）。
+  所以本版只用满足这个条件的模板：{{words.DATA}} 和前面的文字
+  在同一行、后面还有文字，例如“祝我家笨蛋天天开心，{{words.DATA}}”。
+  情话在发送前会把所有空白（包括换行）折成一个空格。
+  颜色只用深色，已证实能在白底上正常显示；不用随机浅色，
+  避免在白底上看不清。
 
   原版天气主接口 autodev.openspeech.cn 每次都返回
   code 1014 sign 签名无效，只能靠备用接口。本版直接用
@@ -129,10 +139,6 @@ def env_list(name: str) -> list[str]:
 
 def env_bool(name: str, default: bool = False) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "y") or default
-
-
-def random_color() -> str:
-    return "#{:06x}".format(random.randint(0, 0xFFFFFF))
 
 
 # ---------------------------------------------------------------- 天气
@@ -254,73 +260,130 @@ def get_words() -> str:
             text = parser(res.json())
             if text:
                 log.info("情话来源: %s", name)
-                return text[:120]
+                return clean_quote(text)
         except Exception as exc:  # noqa: BLE001
             log.warning("%s 获取失败: %s", name, exc)
     log.warning("情话接口不可用，使用本地备用文案")
-    return random.choice(LOCAL_QUOTES)
+    return clean_quote(random.choice(LOCAL_QUOTES))
+
+
+def clean_quote(text: str) -> str:
+    """清洗情话：情话接口有时会返回带换行的句子。
+
+    2026-12-11 凌晨证实：值里面的换行会把情话从换行处截断，
+    只显示换行前面的部分（“为什么备注是Blue？\n Because Love You
+    Everyday”只显示了前半句）。所以把所有空白（包括换行）都
+    折成一个空格，再截到 120 字以内。
+    """
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    return cleaned[:120]
 
 
 # ---------------------------------------------------------------- 模板
-def fetch_template_fields(client: WeChatClient) -> dict[str, set[str]]:
-    """调微信接口查每个模板真实的占位符，返回 {template_id: {字段名}}。"""
+def fetch_template_fields(client: WeChatClient) -> dict[str, dict[str, Any]]:
+    """调微信接口查每个模板真实的占位符和正文。
+
+    返回 {template_id: {"fields": {字段名}, "content": 正文}}。
+    """
     try:
         result = client.template.get_all_private_template()
     except Exception as exc:
         log.warning("查询模板列表失败，将按原配置直接发送: %s", exc)
         return {}
-    fields: dict[str, set[str]] = {}
+    templates: dict[str, dict[str, Any]] = {}
     for item in result.get("template_list", []):
         tid = item.get("template_id", "")
         content = item.get("content", "")
         if tid:
-            fields[tid] = set(PLACEHOLDER_RE.findall(content))
-    return fields
+            templates[tid] = {
+                "fields": set(PLACEHOLDER_RE.findall(content)),
+                "content": content,
+            }
+    return templates
+
+
+def words_is_visible(content: str) -> bool:
+    """情话能不能显示：{{words.DATA}} 前后都必须有文字。
+
+    2026-12-11 凌晨多次测试证实的两条规则：
+    1. 占位符在正文最后、后面没有文字时，微信不显示它
+       （模板“我最最最爱的大笨蛋”和“早上好啊笨蛋”，4 次测试全失败）。
+    2. 占位符单独占一行、前面没有文字时，微信也不显示它，
+       而且连后面那行固定文字也不显示（新模板 v2，2 次测试全失败，
+       不管情话长还是短）。
+    只有占位符和前面的文字在同一行、后面还有文字时才能显示，
+    例如“祝我家笨蛋天天开心，{{words.DATA}}”。
+    """
+    match = re.search(r"\{\{words\.DATA\}\}", content)
+    if not match:
+        return False
+    line_start = content.rfind("\n", 0, match.start()) + 1
+    before_on_line = content[line_start:match.start()].strip()
+    after = content[match.end():].strip()
+    return bool(before_on_line) and bool(after)
 
 
 def choose_template(
     template_ids: list[str],
-    fields_by_id: dict[str, set[str]],
+    templates: dict[str, dict[str, Any]],
     forced: str = "",
 ) -> str:
-    """只选含有 words 字段的模板。不含 words 的模板发了也看不到情话。"""
+    """只选能显示情话的模板：有 words 字段，而且它后面还有文字。"""
     if forced:
         if forced not in template_ids:
             raise ValueError(f"指定的模板 {forced} 不在模板列表里")
-        found = fields_by_id.get(forced)
-        if found is not None and "words" not in found:
-            raise ValueError(f"指定的模板 {forced} 没有 words 字段，情话发了也看不到")
+        info = templates.get(forced)
+        if info is not None and not words_is_visible(info["content"]):
+            raise ValueError(f"指定的模板 {forced} 的 words 在正文最后，情话显示不出来")
         return forced
 
-    compatible = [tid for tid in template_ids if "words" in fields_by_id.get(tid, {"words"})]
-    incompatible = [tid for tid in template_ids if tid not in compatible]
-    for tid in incompatible:
-        log.warning(
-            "跳过模板 %s：正文里没有 {{words.DATA}}，情话发了也看不到，"
-            "请去微信公众平台给它加上 {{words.DATA}}",
-            tid,
-        )
+    compatible: list[str] = []
+    for tid in template_ids:
+        info = templates.get(tid)
+        if info is None:
+            # 查不到模板信息时先放行，发送失败再看日志
+            compatible.append(tid)
+            continue
+        if "words" not in info["fields"]:
+            log.warning(
+                "跳过模板 %s：正文里没有 {{words.DATA}}，情话发了也看不到，"
+                "请去微信公众平台给它加上 {{words.DATA}}",
+                tid,
+            )
+        elif not words_is_visible(info["content"]):
+            log.warning(
+                "跳过模板 %s：{{words.DATA}} 单独占一行或在正文最后，"
+                "微信不会显示它，请让它跟在上一句文字后面、后面再加一行字",
+                tid,
+            )
+        else:
+            compatible.append(tid)
     if not compatible:
         raise RuntimeError(
-            "所有模板都没有 words 字段，情话无法显示。"
-            "请去微信公众平台给至少一个模板加上 {{words.DATA}}"
+            "没有能显示情话的模板：要么没有 words 字段，"
+            "要么 words 在正文最后。请去微信公众平台给至少一个模板"
+            "加上 {{words.DATA}}，并且后面再加一行字"
         )
     chosen = random.choice(compatible)
-    log.info("本次使用模板 %s（兼容模板共 %s 个）", chosen, len(compatible))
+    log.info("本次使用模板 %s（能显示情话的模板共 %s 个）", chosen, len(compatible))
     return chosen
 
 
+# 情话颜色只用深色，在白底上都看得清；不用随机浅色
+# （随机颜色曾经抽到过浅青色，在白底上几乎看不见）。
+# 深色已证实可以正常显示（2026-12-11 凌晨深蓝色测试成功）。
+DARK_COLORS: list[str] = ["#173177", "#e91e63", "#6a1b9a", "#00796b", "#c2185b"]
+
+
 def build_template_data(weather: str, temperature: int, days: int, left: int, quote: str) -> dict[str, dict[str, str]]:
-    # 情话前面加换行：有两个模板是把 words 直接贴在“天天开心”后面，
-    # 不加换行会粘成一句。已有换行的模板多一个空行也无妨。
-    quote_value = "\n" + quote.strip()
-    color = random_color()
+    # words 只发清洗过的纯文本，不加换行（值里的换行会把情话截断）。
+    # 颜色只用深色，已证实能在白底上正常显示；不用随机浅色。
     return {
         "weather": {"value": weather},
         "temperature": {"value": str(temperature)},
         "love_days": {"value": str(days)},
         "birthday_left": {"value": str(left)},
-        "words": {"value": quote_value, "color": color},
+        "words": {"value": quote.strip(), "color": random.choice(DARK_COLORS)},
     }
 
 
