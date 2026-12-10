@@ -53,11 +53,11 @@
   3. 情话的值里面如果带换行，微信只显示换行前面的部分，
      后面的全丢掉（“为什么备注是Blue？\n Because Love You
      Everyday”只显示了前半句）。
-  所以本版只用满足这个条件的模板：{{words.DATA}} 和前面的文字
-  在同一行、后面还有文字，例如“祝我家笨蛋天天开心，{{words.DATA}}”。
-  情话在发送前会把所有空白（包括换行）折成一个空格。
-  颜色只用深色，已证实能在白底上正常显示；不用随机浅色，
-  避免在白底上看不清。
+  颜色：2026-12-11 凌晨试了三种颜色——深蓝 #173177、紫色 #6a1b9a、
+  纯红 #ff0000，手机上全是黑色。日志证明颜色确实发出去了，
+  但微信就是不显示，说明这个测试号的模板消息不渲染颜色。
+  所以本版不设颜色，只发纯文本；如果以后换成正式公众号，
+  再把颜色加回来就行。
 
   原版天气主接口 autodev.openspeech.cn 每次都返回
   code 1014 sign 签名无效，只能靠备用接口。本版直接用
@@ -369,21 +369,15 @@ def choose_template(
     return chosen
 
 
-# 情话颜色只用深色，在白底上都看得清；不用随机浅色
-# （随机颜色曾经抽到过浅青色，在白底上几乎看不见）。
-# 深色已证实可以正常显示（2026-12-11 凌晨深蓝色测试成功）。
-DARK_COLORS: list[str] = ["#173177", "#e91e63", "#6a1b9a", "#00796b", "#c2185b"]
-
-
 def build_template_data(weather: str, temperature: int, days: int, left: int, quote: str) -> dict[str, dict[str, str]]:
-    # words 只发清洗过的纯文本，不加换行（值里的换行会把情话截断）。
-    # 颜色只用深色，已证实能在白底上正常显示；不用随机浅色。
+    # words 只发清洗过的纯文本，不加换行（值里的换行会把情话截断），
+    # 也不加 color：三种颜色都试过，微信都不显示，见模块说明。
     return {
         "weather": {"value": weather},
         "temperature": {"value": str(temperature)},
         "love_days": {"value": str(days)},
         "birthday_left": {"value": str(left)},
-        "words": {"value": quote.strip(), "color": random.choice(DARK_COLORS)},
+        "words": {"value": quote.strip()},
     }
 
 
