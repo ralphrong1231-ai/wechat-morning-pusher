@@ -1,0 +1,4 @@
+wechatpy>=1.8.0
+cryptography>=42.0.0
+requests>=2.25.0
+lunardate>=0.2.0
