@@ -1,11 +1,13 @@
 name: 每日早安推送
 
-# 每天北京时间 8:30 运行。GitHub Actions 的 cron 用 UTC 时间，
-# 北京时间 = UTC + 8 小时，所以 8:30 CST = 0:30 UTC。
+# 每天北京时间 8:37 运行。GitHub Actions 的 cron 用 UTC 时间，
+# 北京时间 = UTC + 8 小时，所以 8:37 CST = 0:37 UTC。
 # 注意：GitHub Actions 的定时任务可能延迟几分钟到十几分钟，这是正常的。
+# 2026-12-11 从 8:30 改到 8:37：8:30 的定时运行一次也没触发，
+# 整点半点是大家最常用的时间，高峰期容易被延迟或跳过。
 on:
   schedule:
-    - cron: "30 0 * * *"
+    - cron: "37 0 * * *"
   workflow_dispatch:  # 也可以在 Actions 页面手动点 Run workflow 测试
 
 jobs:
